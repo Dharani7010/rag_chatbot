@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RAG OS - Dashboard</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></symbol>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7"/><path d="M6 10v9h12v-9"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4h14v16H5z"/><path d="M9 8h6M9 12h6"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5 9-5z"/><path d="M3 13l9 5 9-5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="M21 11l-9 9a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5"/><path d="M5 12l7-7 7 7"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.6-2-3.4-2.4 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.4 3a7 7 0 0 0-1.7 1L6 6 4 9.4 6 11a7 7 0 0 0 0 2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 1.7 1l.4 3h4l.4-3a7 7 0 0 0 1.7-1l2.4 1 2-3.4-2-1.6a7 7 0 0 0 .1-1z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5h10"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></symbol>
+  </svg>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark"><span></span><span></span><span></span></div>
+        <div class="brand-name">RAG OS <span class="badge">v2</span></div>
+      </div>
+      <button id="btnNew" class="new-thread">
+        <span class="new-thread-left"><svg class="icon"><use href="#i-plus"></use></svg>New thread</span>
+        <kbd>Ctrl N</kbd>
+      </button>
+      <div class="search-box">
+        <svg class="icon"><use href="#i-search"></use></svg>
+        <input id="threadSearch" type="search" placeholder="Search questions...">
+      </div>
+      <nav class="nav">
+        <a class="nav-item active" href="#composer"><svg class="icon"><use href="#i-home"></use></svg>Ask</a>
+        <button id="navKnowledge" class="nav-item"><svg class="icon"><use href="#i-book"></use></svg>Knowledge base</button>
+        <button id="navSources" class="nav-item"><svg class="icon"><use href="#i-layers"></use></svg>Sources</button>
+      </nav>
+      <div class="side-section">
+        <div class="side-label">Recent questions</div>
+        <div id="recentList" class="recent-list"></div>
+      </div>
+      <div class="side-spacer"></div>
+      <div class="user-card">
+        <div class="avatar">AI</div>
+        <div class="user-text">
+          <strong>Local workspace</strong>
+          <span id="userStatus">Checking Gemini...</span>
+        </div>
+        <button id="btnSettings" class="icon-btn" title="Clear recent questions"><svg class="icon"><use href="#i-settings"></use></svg></button>
+      </div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div class="model-pill">
+          <span class="pulse"></span>
+          <span>Gemini 3.5 Flash Lite</span>
+          <svg class="icon"><use href="#i-chevron"></use></svg>
+        </div>
+        <div class="top-actions">
+          <input id="fileInput" type="file" class="hidden" accept=".csv,.json,.pdf,.txt,.md">
+          <button id="btnUpload" class="ghost-btn"><svg class="icon"><use href="#i-paperclip"></use></svg>Upload</button>
+          <button id="btnSample" class="gradient-btn"><svg class="icon"><use href="#i-spark"></use></svg>Load sample FAQ</button>
+        </div>
+      </header>
+      <section class="hero">
+        <h2>Ask your <span class="gradient-text">knowledge base.</span></h2>
+        <p id="heroSub">Load documents, then ask questions and get answers with sources.</p>
+      </section>
+      <section class="composer-wrap" id="composer">
+        <div class="composer">
+          <textarea id="question" rows="1" placeholder="Ask anything about your documents..."></textarea>
+          <div class="composer-toolbar">
+            <div class="tool-pills">
+              <button id="btnMetrics" class="tool-pill active" title="Show answer quality scores"><svg class="icon"><use href="#i-spark"></use></svg>Metrics</button>
+              <span class="tool-pill static" title="Dense vectors + BM25 keyword search"><svg class="icon"><use href="#i-layers"></use></svg>Hybrid search</span>
+              <span class="tool-pill static" title="Cross-encoder reranking"><svg class="icon"><use href="#i-chevron"></use></svg>Reranked</span>
+            </div>
+            <div class="tool-actions">
+              <button id="btnAttach" class="icon-btn" title="Upload a file"><svg class="icon"><use href="#i-paperclip"></use></svg></button>
+              <button id="btnAsk" class="send-btn" disabled title="Ask (Ctrl+Enter)"><svg class="icon"><use href="#i-arrow-up"></use></svg></button>
+            </div>
+          </div>
+        </div>
+        <div class="composer-meta">
+          <span class="meta-left"><span class="pulse small"></span><span id="chunkText">0 chunks indexed</span></span>
+          <span id="coverageHint" class="coverage-hint"></span>
+          <span>Press Ctrl + Enter to send</span>
+        </div>
+        <div id="toast" class="toast hidden"></div>
+      </section>
+      <section id="suggestions" class="suggestions">
+        <button class="suggestion" data-q="What is hybrid retrieval and why is it useful?">
+          <div class="suggestion-top">
+            <span class="suggestion-icon"><svg class="icon"><use href="#i-layers"></use></svg></span>
+            <svg class="icon arrow"><use href="#i-arrow-up"></use></svg>
+          </div>
+          <strong>Hybrid retrieval</strong>
+          <span>See how dense vectors and BM25 keyword search work together.</span>
+        </button>
+        <button class="suggestion" data-q="Why do we split documents into chunks?">
+          <div class="suggestion-top">
+            <span class="suggestion-icon"><svg class="icon"><use href="#i-book"></use></svg></span>
+            <svg class="icon arrow"><use href="#i-arrow-up"></use></svg>
+          </div>
+          <strong>Chunking</strong>
+          <span>Why long documents are split before they are embedded.</span>
+        </button>
+        <button class="suggestion" data-q="How does the system cite sources in its answers?">
+          <div class="suggestion-top">
+            <span class="suggestion-icon"><svg class="icon"><use href="#i-spark"></use></svg></span>
+            <svg class="icon arrow"><use href="#i-arrow-up"></use></svg>
+          </div>
+          <strong>Sources and citations</strong>
+          <span>How answers stay grounded with numbered references.</span>
+        </button>
+      </section>
+      <section id="answerPanel" class="answer-panel hidden">
+        <div class="answer-head">
+          <div>
+            <div class="answer-label">Answer</div>
+            <div id="answerQuestion" class="answer-question"></div>
+          </div>
+          <button id="btnCopy" class="copy-btn"><svg class="icon"><use href="#i-copy"></use></svg>Copy</button>
+        </div>
+        <div id="answerText" class="answer-text"></div>
+        <div id="matchedTerms" class="matched-terms hidden"></div>
+        <div id="metricsBox" class="metrics hidden"></div>
+        <div id="sourcesHead" class="sources-head">
+          <span>Sources</span>
+          <span id="sourcesCount" class="muted"></span>
+        </div>
+        <div id="sourcesList" class="sources"></div>
+      </section>
+      <footer class="footer">
+        <div class="footer-status"><span class="dot" id="statusDot"></span><span id="statusText">Connecting...</span></div>
+        <div class="footer-links">
+          <a href="/docs" target="_blank">API Documentation</a>
+          <span class="kbd-hint">Ctrl + Enter</span>
+        </div>
+      </footer>
+    </main>
+  </div>
+  <div id="kbModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div class="answer-label">Knowledge base</div>
+          <div id="kbSummary" class="answer-question">Indexed documents</div>
+        </div>
+        <button id="kbClose" class="copy-btn">Close</button>
+      </div>
+      <div id="kbList" class="kb-list"></div>
+    </div>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

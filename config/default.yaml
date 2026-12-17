@@ -1,0 +1,140 @@
+# ============================================================
+# RAG System — default configuration
+# Override any value with environment variables (see .env.example)
+# or by pointing the app at a different YAML file via CONFIG_PATH.
+# ============================================================
+
+app:
+  name: "rag-system"
+  environment: "local"          # local | staging | production
+  log_level: "INFO"
+
+# ---------------- Data ingestion ----------------
+ingestion:
+  chunking:
+    strategy: "recursive"       # recursive | fixed | sentence
+    chunk_size: 800              # characters
+    chunk_overlap: 120           # characters
+  preprocessing:
+    lowercase: false
+    strip_html: true
+    normalize_whitespace: true
+    min_chunk_chars: 20          # drop near-empty chunks
+  sources:
+    postgres:
+      enabled: false
+      dsn_env: "POSTGRES_DSN"
+      query: "SELECT id, title, body, updated_at FROM documents"
+      text_columns: ["title", "body"]
+      id_column: "id"
+    mongodb:
+      enabled: false
+      uri_env: "MONGODB_URI"
+      database: "ragdb"
+      collection: "documents"
+      text_fields: ["title", "body"]
+      id_field: "_id"
+    csv:
+      enabled: true
+      text_columns: ["question", "answer"]   # columns to index; empty = all columns; falls back to all if none match
+    json:
+      enabled: true
+      text_fields: []             # empty = concat all string leaf fields
+    pdf:
+      enabled: true
+    web:
+      enabled: true
+      timeout_seconds: 15
+      user_agent: "rag-system/1.0"
+
+# ---------------- Embeddings ----------------
+embeddings:
+  provider: "sentence_transformers"   # sentence_transformers | openai
+  model_name: "all-MiniLM-L6-v2"      # CPU-friendly, 384-dim
+  batch_size: 32
+  device: "cpu"
+  normalize: true
+  openai:
+    model_name: "text-embedding-3-small"
+    api_key_env: "OPENAI_API_KEY"
+
+# ---------------- Vector store ----------------
+vectorstore:
+  provider: "chroma"             # chroma | qdrant | pinecone | weaviate
+  persist_directory: "./storage/chroma"
+  collection_name: "rag_documents"
+  distance_metric: "cosine"
+  qdrant:
+    url_env: "QDRANT_URL"
+    api_key_env: "QDRANT_API_KEY"
+    collection_name: "rag_documents"
+  pinecone:
+    api_key_env: "PINECONE_API_KEY"
+    index_name: "rag-documents"
+    environment_env: "PINECONE_ENVIRONMENT"
+  weaviate:
+    url_env: "WEAVIATE_URL"
+    api_key_env: "WEAVIATE_API_KEY"
+    class_name: "RagDocument"
+
+# ---------------- Retrieval ----------------
+retrieval:
+  top_k: 5
+  dense_weight: 0.6
+  sparse_weight: 0.4
+  candidate_pool_size: 25        # how many candidates each retriever pulls before fusion
+  use_reranker: true
+  reranker:
+    model_name: "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    device: "cpu"
+    top_n: 5
+  query_expansion:
+    enabled: true
+    strategy: "llm_rewrite"      # llm_rewrite | synonym | none
+    max_expansions: 2
+
+# ---------------- Generation ----------------
+generation:
+  provider: "gemini"             # gemini | anthropic | openai | ollama
+  gemini:
+    model: "gemini-3.5-flash-lite"
+    api_key_env: "GEMINI_API_KEY"
+    max_tokens: 1024
+    temperature: 0.2
+  anthropic:
+    model: "claude-sonnet-4-6"
+    api_key_env: "ANTHROPIC_API_KEY"
+    max_tokens: 1024
+    temperature: 0.2
+  openai:
+    model: "gpt-4o-mini"
+    api_key_env: "OPENAI_API_KEY"
+    max_tokens: 1024
+    temperature: 0.2
+  ollama:
+    model: "llama3.1"
+    base_url: "http://localhost:11434"
+    max_tokens: 1024
+    temperature: 0.2
+  memory:
+    enabled: true
+    max_turns: 6                 # how many past turns to keep per session
+  citation:
+    include_sources: true
+    max_sources_shown: 5
+
+# ---------------- Evaluation & feedback ----------------
+evaluation:
+  retrieval_metrics: ["precision_at_k", "recall_at_k", "mrr", "ndcg"]
+  generation_metrics: ["faithfulness_proxy", "answer_relevance_proxy"]
+feedback:
+  enabled: true
+  storage_path: "./storage/feedback.jsonl"
+
+# ---------------- API / server ----------------
+server:
+  host: "0.0.0.0"
+  port: 8000
+  api_key_env: "RAG_API_KEY"     # required in X-API-Key header
+  cors_origins: ["*"]
+  max_upload_mb: 25

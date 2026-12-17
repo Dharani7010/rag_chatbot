@@ -1,0 +1,31 @@
+# --- Core / API ---
+fastapi==0.115.0
+uvicorn[standard]==0.30.6
+pydantic==2.9.2
+python-multipart==0.0.9
+pyyaml==6.0.2
+python-dotenv==1.0.1
+requests==2.32.3
+
+# --- Ingestion ---
+pypdf==4.3.1
+beautifulsoup4==4.12.3
+
+# --- Embeddings / retrieval / reranking ---
+sentence-transformers==3.1.1
+rank_bm25==0.2.2
+
+# --- Vector store (default: Chroma) ---
+chromadb==1.5.9
+
+# --- LLM providers ---
+anthropic==0.34.2
+openai==1.51.0
+
+# --- Optional data sources (uncomment as needed) ---
+# psycopg2-binary==2.9.9      # PostgreSQL ingestion
+# pymongo==4.9.0              # MongoDB ingestion
+# qdrant-client==1.11.1       # Qdrant vector store instead of Chroma
+
+# --- Fine-tuning (optional, only needed for src/evaluation/finetune.py) ---
+# torch==2.4.1

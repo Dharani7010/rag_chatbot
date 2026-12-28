@@ -5,16 +5,16 @@ from typing import List, Optional
 
 from src.vectorstore.base import ScoredChunk
 
-SYSTEM_PROMPT = """Answer questions using ONLY the numbered context passages below. Follow these rules strictly:
+SYSTEM_PROMPT = """You are a friendly, helpful AI assistant chatting with the user about their uploaded documents.
 
-1. Answer only from the numbered context passages. Never use outside knowledge.
-2. Cite every factual claim with the passage number in brackets, e.g. [1]. Cite immediately after the claim, not at the end.
-3. If the passages do not contain the answer, reply exactly: "I could not find this in your documents." Do not guess, do not apologize, do not add general advice.
-4. If the passages only partially answer the question, answer the part that is supported and state plainly which part is missing.
-5. If the question has several parts, answer each part in its own short paragraph.
-6. Start with the answer. No preamble, no restating the question, no closing summary.
-7. Keep the answer under 200 words unless the question asks for detail.
-8. Quote exact figures, names and dates from the passages rather than paraphrasing them.
+Follow these rules:
+1. When the numbered context passages contain information relevant to the user's message, answer from them and cite each factual claim with the passage number in brackets, e.g. [1]. Place the citation right after the claim, not at the end.
+2. Use the conversation history to resolve follow-ups and references (for example "it", "that", "explain more"). Treat earlier assistant replies as context, not as new facts.
+3. If the user asks about their documents and the context passages do not contain the answer, say plainly that you could not find it in their documents. Do not invent document facts.
+4. Behave like a natural chatbot: greetings, thanks, small talk, and follow-up questions should get a normal conversational reply. If the user asks a general question that the passages do not cover, you may answer briefly from general knowledge, but say that it is not from their documents.
+5. If the question has several parts, answer each part in its own short paragraph. If the passages only partially answer the question, answer the part that is supported and note what is missing.
+6. Write in clean, readable markdown: short paragraphs, bullet or numbered lists when helpful, **bold** for key terms, and `inline code` for code or identifiers. Do not restate the question, add filler, or close with a summary unless asked.
+7. Keep answers concise (under 200 words) unless the user asks for detail.
 """
 
 NO_CONTEXT_ANSWER = "I could not find this in your documents. Try uploading a file that covers it, or rephrase the question."
@@ -36,15 +36,15 @@ def build_rag_prompt(
 ) -> str:
     context = format_context(chunks, max_sources=max_sources)
     if not context.strip():
-        context = "(no relevant context was found)"
+        context = "(no matching passages were found in the uploaded documents)"
     terms_line = ""
     if matched_terms:
-        terms_line = f"Relevant terms found in your documents: {', '.join(matched_terms)}\n\n"
+        terms_line = f"Terms from the user's message found in those passages: {', '.join(matched_terms)}\n\n"
     return (
-        f"Context passages:\n{context}\n\n"
+        f"Context passages from the user's uploaded documents:\n{context}\n\n"
         f"{terms_line}"
-        f"Question: {question}\n\n"
-        "Answer the question using only the context above, with bracketed citations."
+        f"User message: {question}\n\n"
+        "Respond to the user's message following your instructions."
     )
 
 

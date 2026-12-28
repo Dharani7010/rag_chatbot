@@ -7,6 +7,7 @@ it's only applied to the fused top candidate_pool_size candidates.
 """
 from __future__ import annotations
 
+import math
 from typing import List
 
 from src.vectorstore.base import ScoredChunk
@@ -25,12 +26,14 @@ class CrossEncoderReranker:
             return []
         pairs = [(query, c.text) for c in candidates]
         raw_scores = self._model.predict(pairs)
-        # Min-max normalize into [0, 1] for consistent downstream display.
-        lo, hi = float(min(raw_scores)), float(max(raw_scores))
-        span = (hi - lo) or 1.0
+        # Sigmoid of the raw logit keeps an absolute relevance scale: the top
+        # candidate is no longer forced to 1.0 regardless of real relevance.
         rescored = []
         for c, s in zip(candidates, raw_scores):
-            normalized = (float(s) - lo) / span
-            rescored.append(ScoredChunk(id=c.id, text=c.text, metadata=c.metadata, score=normalized))
+            logit = float(s)
+            score = 1.0 / (1.0 + math.exp(-logit))
+            metadata = dict(c.metadata)
+            metadata["rerank_logit"] = logit
+            rescored.append(ScoredChunk(id=c.id, text=c.text, metadata=metadata, score=score))
         rescored.sort(key=lambda c: c.score, reverse=True)
         return rescored[:top_n]

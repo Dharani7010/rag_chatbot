@@ -10,17 +10,18 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Any, Dict, Iterable, List, Optional
+import re
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from config.config_loader import Config
+from src.conversations.store import ConversationStore
 from src.embeddings.embedder import build_embedder
 from src.evaluation.metrics import evaluate_generation
 from src.feedback.feedback_store import FeedbackStore
 from src.generation.llm_client import build_llm_client
-from src.generation.memory import ConversationMemory
 from src.generation.prompts import NO_CONTEXT_ANSWER, SYSTEM_PROMPT, build_rag_prompt, build_sources_payload
 from src.ingestion.base import RawDocument
-from src.processing.chunking import get_chunker
+from src.processing.chunking import Chunk, get_chunker
 from src.processing.cleaning import TextCleaner
 from src.processing.metadata import extract_basic_metadata, merge_metadata
 from src.retrieval.bm25_retriever import BM25Retriever
@@ -28,10 +29,27 @@ from src.retrieval.hybrid_retriever import HybridRetriever
 from src.retrieval.query_expansion import QueryExpander
 from src.retrieval.relevance import _WORD_RE, _stem, extract_keywords, match_terms, relatedness
 from src.retrieval.reranker import CrossEncoderReranker
-from src.vectorstore.base import VectorRecord
+from src.vectorstore.base import ScoredChunk, VectorRecord
 from src.vectorstore.factory import build_vectorstore
 
 logger = logging.getLogger("rag_pipeline")
+
+_FOLLOWUP_MARKERS_RE = re.compile(
+    r"\b(?:"
+    r"it|its|that|this|these|those|they|them|their|he|she|his|her|"
+    r"such|same|more|again|also|then|"
+    r"what about|how about|tell me more|explain more|go on|why not|and you"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _looks_standalone(question: str) -> bool:
+    """Heuristic: True when the message reads as a complete question on its own
+    and doesn't need the LLM rewrite step to resolve references from history."""
+    if len(question.split()) < 4:
+        return False
+    return _FOLLOWUP_MARKERS_RE.search(question.lower()) is None
 
 
 class RAGPipeline:
@@ -92,9 +110,12 @@ class RAGPipeline:
             dense_weight=self.config.get("retrieval.dense_weight", 0.6),
             sparse_weight=self.config.get("retrieval.sparse_weight", 0.4),
             candidate_pool_size=self.config.get("retrieval.candidate_pool_size", 25),
+            rrf_k=self.config.get("retrieval.rrf_k", 60),
         )
 
-        self.memory = ConversationMemory(max_turns=self.config.get("generation.memory.max_turns", 6))
+        self.conversation_store = ConversationStore(
+            self.config.get("conversations.storage_path", "./storage/conversations.db")
+        )
         self.feedback_store = FeedbackStore(self.config.get("feedback.storage_path", "./storage/feedback.jsonl"))
 
     # ---------------- Ingestion ----------------
@@ -102,6 +123,11 @@ class RAGPipeline:
     def ingest_documents(self, raw_documents: Iterable[RawDocument]) -> Dict[str, Any]:
         records: List[VectorRecord] = []
         num_source_docs = 0
+        duplicates_skipped = 0
+        near_duplicates_skipped = 0
+        seen_content_keys: set = set()
+        # 5-word shingles kept so far, per parent document (source_id)
+        seen_shingles_by_source: Dict[str, set] = {}
 
         for raw_doc in raw_documents:
             num_source_docs += 1
@@ -116,23 +142,56 @@ class RAGPipeline:
             if not chunks:
                 continue
 
-            texts = [c.text for c in chunks]
-            embeddings = self.embedder.embed(texts)
+            parent_shingles = seen_shingles_by_source.setdefault(raw_doc.source_id, set())
+            kept: List[Tuple[Chunk, str]] = []
+            for chunk in chunks:
+                normalized = " ".join(chunk.text.split())
+                content_key = hashlib.sha1(normalized.encode("utf-8")).hexdigest()
+                if content_key in seen_content_keys:
+                    duplicates_skipped += 1
+                    continue
 
-            for chunk, embedding in zip(chunks, embeddings):
-                digest = hashlib.sha1(f"{raw_doc.source_id}:{chunk.chunk_index}:{chunk.text}".encode("utf-8")).hexdigest()[:12]
-                chunk_id = f"{raw_doc.source_id}-{chunk.chunk_index}-{digest}"
+                shingles = self._five_word_shingles(normalized)
+                if shingles and len(shingles & parent_shingles) / len(shingles) >= 0.9:
+                    near_duplicates_skipped += 1
+                    continue
+
+                seen_content_keys.add(content_key)
+                parent_shingles.update(shingles)
+                kept.append((chunk, content_key))
+
+            if not kept:
+                continue
+
+            embeddings = self.embedder.embed([c.text for c, _ in kept])
+            for (chunk, content_key), embedding in zip(kept, embeddings):
+                chunk_id = f"chunk-{content_key[:16]}"
                 records.append(VectorRecord(id=chunk_id, text=chunk.text, embedding=embedding, metadata=chunk.metadata))
 
         self.vectorstore.upsert(records)
         self._refresh_bm25_index()
 
-        logger.info("Ingested %d source documents into %d chunks.", num_source_docs, len(records))
+        logger.info(
+            "Ingested %d source documents into %d chunks (%d duplicates, %d near-duplicates skipped).",
+            num_source_docs,
+            len(records),
+            duplicates_skipped,
+            near_duplicates_skipped,
+        )
         return {
             "source_documents": num_source_docs,
             "chunks_indexed": len(records),
             "total_chunks_in_store": self.vectorstore.count(),
+            "duplicates_skipped": duplicates_skipped,
+            "near_duplicates_skipped": near_duplicates_skipped,
         }
+
+    @staticmethod
+    def _five_word_shingles(normalized_text: str, size: int = 5) -> set:
+        words = normalized_text.split()
+        if len(words) < size:
+            return set()
+        return {tuple(words[i : i + size]) for i in range(len(words) - size + 1)}
 
     def _refresh_bm25_index(self) -> None:
         all_chunks = self.vectorstore.get_all_texts()
@@ -216,24 +275,50 @@ class RAGPipeline:
             "has_related_content": bool(corpus_matches),
         }
 
+    def _apply_min_score(self, chunks: List[ScoredChunk]) -> List[ScoredChunk]:
+        """Drop chunks below the reranker threshold — only meaningful when the
+        reranker actually ran (its sigmoid scores are absolute relevance)."""
+        if not chunks or not self.retriever.last_run.get("reranked"):
+            return chunks
+        min_score = float(self.config.get("retrieval.reranker.min_score", 0.35))
+        return [c for c in chunks if c.score >= min_score]
+
     def retrieve(
         self,
         question: str,
         top_k: Optional[int] = None,
         where: Optional[Dict[str, Any]] = None,
+        use_hybrid: bool = True,
+        use_reranker: bool = True,
+        use_query_expansion: bool = True,
     ) -> Dict[str, Any]:
-        """Retrieval only — returns ranked passages without calling the LLM."""
+        """Retrieval only — returns ranked passages without calling an LLM."""
         top_k = top_k or self.config.get("retrieval.top_k", 5)
-        chunks = self.retriever.retrieve(question, top_k=top_k, where=where)
+        chunks = self.retriever.retrieve(
+            question,
+            top_k=top_k,
+            where=where,
+            use_hybrid=use_hybrid,
+            use_reranker=use_reranker,
+            use_query_expansion=use_query_expansion,
+        )
+        chunks = self._apply_min_score(chunks)
         keywords = extract_keywords(question)
         matched = match_terms(keywords, [c.text for c in chunks])
         corpus_matches = match_terms(keywords, self._corpus_texts)
+        run = self.retriever.last_run
         return {
             "question": question,
             "sources": build_sources_payload(chunks, max_sources=len(chunks)),
             "retrieved_chunk_ids": [c.id for c in chunks],
             "matched_terms": matched,
             "has_related_content": bool(self._corpus_tokens and corpus_matches),
+            "retrieval": {
+                "hybrid": bool(run.get("hybrid", False)),
+                "reranked": bool(run.get("reranked", False)),
+                "query_expansion": bool(run.get("query_expansion", False)),
+                "candidates": int(run.get("fused_candidates", 0)),
+            },
         }
 
     def ask(
@@ -243,73 +328,152 @@ class RAGPipeline:
         top_k: Optional[int] = None,
         where: Optional[Dict[str, Any]] = None,
         evaluate: bool = False,
+        use_hybrid: bool = True,
+        use_reranker: bool = True,
+        use_query_expansion: bool = True,
     ) -> Dict[str, Any]:
+        """Answer a chat message with the LLM (grounded in retrieved passages when relevant).
+
+        Every turn is persisted to the conversation store under `session_id` so
+        the sidebar can reopen past chats and follow-up turns have history. A new
+        session id is generated when none is supplied.
+        """
         if self.llm_client is None:
             raise RuntimeError(
                 "No LLM client is configured. Add your GEMINI_API_KEY to the .env file and restart the "
                 "server (or configure generation.provider in config/default.yaml)."
             )
 
-        memory_enabled = bool(session_id and self.config.get("generation.memory.enabled", True))
-        keywords = extract_keywords(question)
-        corpus_matches = match_terms(keywords, self._corpus_texts)
+        question = (question or "").strip()
+        if not question:
+            raise ValueError("Question must not be empty.")
 
-        # Nothing in ANY uploaded file relates to this question: skip retrieval
-        # (which may use the LLM for query expansion) and generation entirely.
-        if not self._corpus_tokens or not corpus_matches:
-            answer = NO_CONTEXT_ANSWER
-            if memory_enabled:
-                self.memory.add_turn(session_id, question, answer)
-            result = {
-                "question": question,
-                "answer": answer,
-                "sources": [],
-                "retrieved_chunk_ids": [],
-                "matched_terms": [],
-                "has_related_content": False,
-            }
-            if evaluate:
-                result["generation_metrics"] = evaluate_generation(
-                    answer=answer,
-                    question=question,
-                    context_texts=[],
-                    metrics=self.config.get("evaluation.generation_metrics"),
-                )
-            return result
+        session_id = session_id or self.conversation_store.new_id()
+        memory_enabled = bool(self.config.get("generation.memory.enabled", True))
+        history = self._get_history(session_id) if memory_enabled else []
+
+        # Follow-up messages like "explain more about that" need the earlier
+        # question to retrieve the right passages, so condense them into a
+        # standalone search query before retrieval. Skip the extra LLM call
+        # when the message already looks standalone.
+        search_query = question
+        if history:
+            rewrite_strategy = self.config.get("generation.memory.rewrite_strategy", "auto")
+            if rewrite_strategy == "always" or (
+                rewrite_strategy == "auto" and not _looks_standalone(question)
+            ):
+                search_query = self._build_search_query(question, history)
 
         top_k = top_k or self.config.get("retrieval.top_k", 5)
-        chunks = self.retriever.retrieve(question, top_k=top_k, where=where)
+        chunks = self.retriever.retrieve(
+            search_query,
+            top_k=top_k,
+            where=where,
+            use_hybrid=use_hybrid,
+            use_reranker=use_reranker,
+            use_query_expansion=use_query_expansion,
+        )
+        chunks = self._apply_min_score(chunks)
+        keywords = extract_keywords(question)
         matched = match_terms(keywords, [c.text for c in chunks])
+        run = self.retriever.last_run
 
         max_sources = self.config.get("generation.citation.max_sources_shown", 5)
-        prompt = build_rag_prompt(question, chunks, max_sources=max_sources, matched_terms=matched)
+        if not chunks:
+            # No passage cleared the relevance threshold — don't ask the LLM
+            # to answer an unsupported question with an empty context.
+            answer = NO_CONTEXT_ANSWER
+            sources = []
+        else:
+            prompt = build_rag_prompt(question, chunks, max_sources=max_sources, matched_terms=matched)
+            answer = (self.llm_client.complete(prompt=prompt, system=SYSTEM_PROMPT, history=history) or "").strip()
+            if not answer:
+                answer = "I'm sorry, I couldn't generate a reply. Please try asking again."
 
-        history = self.memory.get_history(session_id) if memory_enabled else []
-        answer = self.llm_client.complete(prompt=prompt, system=SYSTEM_PROMPT, history=history)
+            sources = (
+                build_sources_payload(chunks, max_sources=max_sources)
+                if self.config.get("generation.citation.include_sources", True)
+                else []
+            )
 
-        if memory_enabled:
-            self.memory.add_turn(session_id, question, answer)
-
-        sources = build_sources_payload(chunks, max_sources=max_sources) if self.config.get("generation.citation.include_sources", True) else []
-
-        result = {
-            "question": question,
-            "answer": answer,
-            "sources": sources,
-            "retrieved_chunk_ids": [c.id for c in chunks],
-            "matched_terms": matched,
-            "has_related_content": True,
-        }
-
+        generation_metrics = None
         if evaluate:
-            result["generation_metrics"] = evaluate_generation(
+            generation_metrics = evaluate_generation(
                 answer=answer,
                 question=question,
                 context_texts=[c.text for c in chunks],
                 metrics=self.config.get("evaluation.generation_metrics"),
             )
 
+        self.conversation_store.add_turn(
+            session_id,
+            question,
+            answer,
+            sources=sources,
+            generation_metrics=generation_metrics,
+        )
+
+        result: Dict[str, Any] = {
+            "session_id": session_id,
+            "question": question,
+            "answer": answer,
+            "sources": sources,
+            "retrieved_chunk_ids": [c.id for c in chunks],
+            "matched_terms": matched,
+            "has_related_content": bool(chunks),
+            "retrieval": {
+                "hybrid": bool(run.get("hybrid", False)),
+                "reranked": bool(run.get("reranked", False)),
+                "query_expansion": bool(run.get("query_expansion", False)),
+                "candidates": int(run.get("fused_candidates", 0)),
+            },
+        }
+        if generation_metrics is not None:
+            result["generation_metrics"] = generation_metrics
         return result
+
+    def _get_history(self, session_id: str) -> List[Tuple[str, str]]:
+        max_turns = int(self.config.get("generation.memory.max_turns", 6))
+        return self.conversation_store.get_history(session_id, max_turns=max_turns)
+
+    def _build_search_query(self, question: str, history: List[Tuple[str, str]]) -> str:
+        """Rewrite a follow-up message into a standalone search query using chat history."""
+        if not history or self.llm_client is None:
+            return question
+        transcript = "\n".join(
+            f"User: {user_turn}\nAssistant: {assistant_turn[:400]}"
+            for user_turn, assistant_turn in history[-3:]
+        )
+        prompt = (
+            "Rewrite the user's new message into a short standalone search query by resolving "
+            "pronouns and filling in missing context from the conversation. Return ONLY the "
+            "rewritten query with no preamble. If the new message is already standalone, "
+            "return it unchanged.\n\n"
+            f"Conversation:\n{transcript}\n\nNew user message: {question}\nStandalone query:"
+        )
+        try:
+            rewritten = self.llm_client.complete(
+                prompt=prompt,
+                system="You rewrite chat messages into concise standalone search queries. Return only the query text.",
+            )
+        except Exception:  # noqa: BLE001 — best-effort; fall back to the raw question
+            return question
+        lines = [line.strip().strip('"') for line in (rewritten or "").splitlines() if line.strip()]
+        return lines[0] if lines else question
+
+    # ---------------- Conversations ----------------
+
+    def list_conversations(self) -> List[Dict[str, Any]]:
+        return self.conversation_store.list_conversations()
+
+    def get_conversation(self, session_id: str) -> Optional[Dict[str, Any]]:
+        return self.conversation_store.get_conversation(session_id)
+
+    def delete_conversation(self, session_id: str) -> bool:
+        return self.conversation_store.delete_conversation(session_id)
+
+    def delete_all_conversations(self) -> int:
+        return self.conversation_store.delete_all()
 
     def submit_feedback(
         self,
@@ -330,7 +494,7 @@ class RAGPipeline:
         )
 
     def clear_session(self, session_id: str) -> None:
-        self.memory.clear(session_id)
+        self.conversation_store.delete_conversation(session_id)
 
     def stats(self) -> Dict[str, Any]:
         return {

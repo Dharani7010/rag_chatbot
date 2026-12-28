@@ -7,10 +7,13 @@ from pydantic import BaseModel, Field
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, description="The user's question")
-    session_id: Optional[str] = Field(None, description="Session ID for multi-turn memory; omit for stateless queries")
+    session_id: Optional[str] = Field(None, description="Conversation ID for chat history and multi-turn memory; generated if omitted")
     top_k: Optional[int] = Field(None, ge=1, le=50)
     where: Optional[Dict[str, Any]] = Field(None, description="Optional metadata filter, e.g. {'source_type': 'pdf'}")
     evaluate: bool = Field(False, description="If true, include lightweight generation-quality metrics in the response")
+    use_hybrid: bool = Field(True, description="Use dense vector search together with BM25 keyword search")
+    use_reranker: bool = Field(True, description="Use the cross-encoder reranker")
+    use_query_expansion: bool = Field(True, description="Use query expansion before retrieval")
 
 
 class SourceItem(BaseModel):
@@ -22,19 +25,57 @@ class SourceItem(BaseModel):
 
 
 class AskResponse(BaseModel):
+    session_id: Optional[str] = None
     question: str
     answer: str
     sources: List[SourceItem]
     retrieved_chunk_ids: List[str]
     matched_terms: List[str] = []
     has_related_content: bool = True
+    retrieval: Dict[str, Any] = {}
     generation_metrics: Optional[Dict[str, float]] = None
+
+
+class ChatMessage(BaseModel):
+    role: str
+    content: str
+    sources: List[SourceItem] = []
+    generation_metrics: Optional[Dict[str, float]] = None
+    created_at: float
+
+
+class ConversationSummary(BaseModel):
+    id: str
+    title: str
+    message_count: int
+    created_at: float
+    updated_at: float
+
+
+class ConversationListResponse(BaseModel):
+    conversations: List[ConversationSummary]
+
+
+class ConversationDetail(BaseModel):
+    id: str
+    title: str
+    created_at: float
+    updated_at: float
+    messages: List[ChatMessage]
+
+
+class ClearConversationsResponse(BaseModel):
+    status: str
+    deleted: int
 
 
 class RetrieveRequest(BaseModel):
     question: str = Field(..., min_length=1, description="The query to retrieve passages for")
     top_k: Optional[int] = Field(None, ge=1, le=50)
     where: Optional[Dict[str, Any]] = Field(None, description="Optional metadata filter")
+    use_hybrid: bool = Field(True, description="Use dense vector search together with BM25 keyword search")
+    use_reranker: bool = Field(True, description="Use the cross-encoder reranker")
+    use_query_expansion: bool = Field(True, description="Use query expansion before retrieval")
 
 
 class RetrieveResponse(BaseModel):
@@ -43,6 +84,7 @@ class RetrieveResponse(BaseModel):
     retrieved_chunk_ids: List[str]
     matched_terms: List[str] = []
     has_related_content: bool = True
+    retrieval: Dict[str, Any] = {}
 
 
 class CheckRequest(BaseModel):
@@ -67,6 +109,8 @@ class IngestResponse(BaseModel):
     source_documents: int
     chunks_indexed: int
     total_chunks_in_store: int
+    duplicates_skipped: int = 0
+    near_duplicates_skipped: int = 0
 
 
 class DocumentItem(BaseModel):

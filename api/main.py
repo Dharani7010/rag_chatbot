@@ -7,11 +7,15 @@ Endpoints:
     POST /documents/upload       - upload a csv/json/pdf/txt file to ingest
     POST /documents/ingest-text  - ingest raw text documents (no file) as JSON
     POST /documents/ingest-web   - ingest a list of URLs
-    POST /query/ask              - ask a question, get a grounded answer
+    POST /query/ask              - ask a question, get a model-generated chatbot reply
     POST /query/check            - fast check whether a question relates to indexed documents
     POST /query/retrieve         - retrieval-only preview (no LLM call)
     POST /query/feedback         - submit thumbs up/down feedback on an answer
-    DELETE /query/session/{id}   - clear a conversation's memory
+    DELETE /query/session/{id}   - delete a conversation and its stored messages
+    GET  /conversations          - list previous chats for the sidebar
+    GET  /conversations/{id}     - load one chat with its messages and sources
+    DELETE /conversations/{id}   - delete one chat from history
+    DELETE /conversations        - delete all chat history
     GET  /config                 - view current (non-secret) runtime config
     PATCH /config                - update runtime-tunable retrieval/generation settings
 
@@ -34,7 +38,10 @@ from api.schemas import (
     AskResponse,
     CheckRequest,
     CheckResponse,
+    ClearConversationsResponse,
     ConfigUpdateRequest,
+    ConversationDetail,
+    ConversationListResponse,
     DeleteResponse,
     FeedbackRequest,
     HealthResponse,
@@ -210,7 +217,12 @@ def ask(request: AskRequest):
             top_k=request.top_k,
             where=request.where,
             evaluate=request.evaluate,
+            use_hybrid=request.use_hybrid,
+            use_reranker=request.use_reranker,
+            use_query_expansion=request.use_query_expansion,
         )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e))
     return AskResponse(**result)
@@ -229,6 +241,9 @@ def retrieve(request: RetrieveRequest):
         question=request.question,
         top_k=request.top_k,
         where=request.where,
+        use_hybrid=request.use_hybrid,
+        use_reranker=request.use_reranker,
+        use_query_expansion=request.use_query_expansion,
     )
     return RetrieveResponse(**result)
 
@@ -251,6 +266,38 @@ def submit_feedback(request: FeedbackRequest):
 def clear_session(session_id: str):
     get_pipeline().clear_session(session_id)
     return {"status": "cleared", "session_id": session_id}
+
+
+# ---------------- Chat history ----------------
+
+@app.get("/conversations", response_model=ConversationListResponse, dependencies=[Depends(verify_api_key)])
+def list_conversations():
+    """List previous chats, most recently updated first."""
+    return ConversationListResponse(conversations=get_pipeline().list_conversations())
+
+
+@app.get("/conversations/{session_id}", response_model=ConversationDetail, dependencies=[Depends(verify_api_key)])
+def get_conversation(session_id: str):
+    """Load one stored chat with its messages, sources, and metrics."""
+    conversation = get_pipeline().get_conversation(session_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail=f"Conversation '{session_id}' not found.")
+    return ConversationDetail(**conversation)
+
+
+@app.delete("/conversations/{session_id}", dependencies=[Depends(verify_api_key)])
+def delete_conversation(session_id: str):
+    """Delete one chat from history."""
+    if not get_pipeline().delete_conversation(session_id):
+        raise HTTPException(status_code=404, detail=f"Conversation '{session_id}' not found.")
+    return {"status": "deleted", "session_id": session_id}
+
+
+@app.delete("/conversations", response_model=ClearConversationsResponse, dependencies=[Depends(verify_api_key)])
+def delete_all_conversations():
+    """Delete every stored chat."""
+    deleted = get_pipeline().delete_all_conversations()
+    return ClearConversationsResponse(status="cleared", deleted=deleted)
 
 
 # ---------------- Dashboard ----------------
